@@ -532,6 +532,7 @@
   .debt-card{background:linear-gradient(145deg, color-mix(in srgb, var(--bad) 9%, var(--card)), var(--card)); border:1px solid color-mix(in srgb, var(--bad) 25%, var(--line))}
   .debt-card h2{margin:6px 0 0; font-size:20px; letter-spacing:-.02em}
   .debt-cycle-label{display:block; margin-top:6px; color:var(--ink3); font-size:10.5px; font-weight:750; letter-spacing:.07em; text-transform:uppercase}
+  .est-tag{color:var(--warn); font-weight:800}
   .debt-movement{margin-top:6px !important; font-size:13px !important; font-weight:850}
   .debt-balance{font-size:24px; font-weight:850; letter-spacing:-.03em; text-align:right}
   .debt-card-grid{grid-template-columns:1fr 1fr 1fr; margin-top:15px}
@@ -994,15 +995,15 @@
 <div id="toast" role="status"></div>
 <input type="file" accept="image/*" capture="environment" id="camera" hidden>
 
-<script src="scan.js?v=9.13"></script>
-<script src="mail-parse.js?v=9.13"></script>
-<script src="gmail.js?v=9.13"></script>
+<script src="scan.js?v=9.14"></script>
+<script src="mail-parse.js?v=9.14"></script>
+<script src="gmail.js?v=9.14"></script>
 <script>
 (function(){
   "use strict";
 
   /* ---------- data ---------- */
-  var APP_VERSION = "9.13";
+  var APP_VERSION = "9.14";
   var KEY = "weekend-wallet-v1";
   var BASE_CATS = [
     {id:"food",      name:"Food",      v:"--c-food"},
@@ -1253,7 +1254,9 @@
                fuelLiters: +e.fuelLiters > 0 && +e.fuelLiters < 1000 ? Math.round((+e.fuelLiters)*100)/100 : 0,
                odometer: +e.odometer > 0 && +e.odometer < 5e6 ? Math.round(+e.odometer) : 0,
                /* the Gmail message it came from, so the same email is never offered twice */
-               mailId: typeof e.mailId === "string" ? e.mailId.slice(0, 64) : "" };
+               mailId: typeof e.mailId === "string" ? e.mailId.slice(0, 64) : "",
+               /* a guessed amount (from a chat or an add file) still to be checked */
+               est: e.est === true };
     });
   }
   /* Transactions read from Gmail, waiting for you to confirm. Only what is
@@ -1314,6 +1317,61 @@
                lat:Math.round(+p.lat * 1e6) / 1e6, lng:Math.round(+p.lng * 1e6) / 1e6,
                radius: r >= 30 && r <= 500 ? Math.round(r) : 120, ts:+p.ts || 0 };
     });
+  }
+  function estimatedExpenses(){
+    return state.expenses.filter(function(e){ return e.est === true; })
+      .sort(function(a,b){ return a.date < b.date ? -1 : a.date > b.date ? 1 : (a.ts||0) - (b.ts||0); });
+  }
+  /* "Add entries" files only ever ADD to what is on the phone. They never
+     replace or delete. Anything whose id is already here is skipped, so
+     opening the same file twice changes nothing. People are matched by name,
+     so a file can add to an existing person's ledger (e.g. Dad's loan). */
+  function mergeAdditions(target, d){
+    var out = { expenses:0, moves:0, people:0, bills:0, skipped:0 };
+    if(!d || d.weekendWalletAdd !== 1) throw new Error("not an add file");
+    var have = {};
+    target.expenses.forEach(function(e){ have[e.id] = 1; });
+    var personMap = {};
+    (Array.isArray(d.people) ? d.people : []).forEach(function(p){
+      if(!p || typeof p.name !== "string" || !p.name.trim()) return;
+      var name = p.name.trim(), person = null;
+      /* aliases: the same person may be saved as "Papa", "Dad" or "King" */
+      var names = [name].concat(Array.isArray(p.aliases) ? p.aliases : []).map(function(n){ return String(n).trim().toLowerCase(); });
+      names.forEach(function(n){
+        if(person) return;
+        target.debts.forEach(function(x){ if(!person && String(x.name).trim().toLowerCase() === n) person = x; });
+      });
+      if(!person){ person = { id: uid(), name: name, balance: 0, log: [] }; target.debts.push(person); out.people++; }
+      if(p.id) personMap[p.id] = person;
+      personMap["name:"+name.toLowerCase()] = person;
+      var logIds = {};
+      (person.log||[]).forEach(function(l){ logIds[l.id] = 1; });
+      (Array.isArray(p.log) ? p.log : []).forEach(function(l){
+        var amt = Math.round((+l.amt||0)*100)/100;
+        if(!l || !l.id || !(amt > 0) || (l.dir !== "b" && l.dir !== "r")) return;
+        if(logIds[l.id]){ out.skipped++; return; }
+        person.log.push({ id:String(l.id), ts:+l.ts||Date.now(), amt:amt, dir:l.dir, note:String(l.note||"") });
+        person.log.sort(function(a,b){ return (a.ts||0) - (b.ts||0); });
+        person.balance = Math.round((person.balance + (l.dir === "b" ? amt : -amt))*100)/100;
+        logIds[l.id] = 1; out.moves++;
+      });
+    });
+    cleanExpenses(Array.isArray(d.expenses) ? d.expenses.filter(function(e){ return e && e.id; }) : []).forEach(function(e){
+      if(have[e.id]){ out.skipped++; return; }
+      if(e.fundingType === "person"){
+        var who = personMap[e.fundingPersonId] || personMap["name:"+String(e.fundingPersonName||"").toLowerCase()];
+        if(who){ e.fundingPersonId = who.id; e.fundingPersonName = who.name; }
+        else { e.fundingType = ""; e.fundingPersonId = ""; e.fundingPersonName = ""; e.fundingAmount = 0; e.fundingLogId = ""; }
+      }
+      target.expenses.push(e); have[e.id] = 1; out.expenses++;
+    });
+    var billIds = {};
+    target.commitments.forEach(function(c){ billIds[c.id] = 1; });
+    (Array.isArray(d.commitments) ? d.commitments : []).forEach(function(c){
+      if(!c || !c.id || billIds[c.id]){ if(c && c.id) out.skipped++; return; }
+      target.commitments.push(c); billIds[c.id] = 1; out.bills++;
+    });
+    return out;
   }
   /* the rest of the shapes, coerced in place */
   function cleanRows(){
@@ -2510,6 +2568,14 @@
     /* 7-day sparkline */
     h += dailySparklineHtml();
 
+    /* guessed amounts added from a chat or a file — one tap away from fixing */
+    var guesses = estimatedExpenses();
+    if(guesses.length){
+      h += '<div class="panel review-panel"><h3>'+IC.pencil+' To check ('+guesses.length+')</h3>' +
+           '<p class="hint" style="margin-top:0">These are guesses or gaps. Tap one to fix it, or keep it if it looks right.</p>' +
+           '<div class="exp-list">'+guesses.map(expRow).join("")+'</div></div>';
+    }
+
     /* not-logged badge — alert if there's any untracked spending */
     var missing = missingThisMonth();
     if(missing > 0){
@@ -3034,7 +3100,7 @@
     return '<button class="exp" data-exp="'+esc(e.id)+'">' + thumb +
       '<span class="exp-main"><span class="exp-title">'+esc(e.note || c.name)+'</span>' +
       '<span class="exp-sub"><span class="cat-dot" style="background:var('+c.v+')"></span>'+esc(c.name)+
-      (photo? " · receipt":"")+loanLine+personLine+'</span></span>' +
+      (photo? " · receipt":"")+loanLine+personLine+(e.est? ' · <b class="est-tag">guess</b>':"")+'</span></span>' +
       '<span class="exp-amt money">'+fmt(e.amount)+'</span></button>';
   }
 
@@ -3820,6 +3886,7 @@
       var e = existing || candidate;
       e.amount = candidate.amount; e.cat = candidate.cat; e.note = candidate.note;
       e.date = candidate.date; e.photo = candidate.photo;
+      e.est = false;  /* saved by hand = confirmed, no longer a guess */
       e.placeId = candidate.placeId || "";
       e.fuelLiters = candidate.fuelLiters > 0 ? candidate.fuelLiters : 0;
       e.odometer = candidate.odometer > 0 ? candidate.odometer : 0;
@@ -6331,6 +6398,10 @@
       '<div style="height:10px"></div>' +
       '<button class="btn" id="s-import">Restore from backup</button>' +
       '<input type="file" accept=".json,application/json" id="s-import-file" hidden>' +
+      '<div style="height:10px"></div>' +
+      '<button class="btn" id="s-add">Add entries from file</button>' +
+      '<input type="file" accept=".json,application/json" id="s-add-file" hidden>' +
+      '<p class="hint" style="margin:6px 0 0">Adds expenses, people and loans from a file (for example one made from a WhatsApp chat). Nothing already here is changed or deleted.</p>' +
       (function(){
         var snap = snapshotInfo();
         if(!snap) return "";
@@ -6358,6 +6429,7 @@ function importBackupFile(input){
         var prev = null;
         try{
           var d = JSON.parse(r.result);
+          if(d && d.weekendWalletAdd === 1){ toast("This file adds entries — use Add entries from file"); return; }
           if(!d || !Array.isArray(d.expenses)) throw 0;
           var hasData = state.expenses.length || state.commitments.length || state.goals.length || state.debts.length;
           if(hasData && !window.confirm("Restore this backup and replace the current money data on this device?")){
@@ -7783,7 +7855,8 @@ function importBackupFile(input){
          checks" when only 340 ever came from one. That figure is the app's
          measure of what he forgets to log; it must only ever come from an
          actual count. */
-      (isReconciliation(e) ? "" : '<button class="btn primary" id="d-again">Log this again today</button>') +
+      (e.est ? '<p class="hint" style="margin-top:0"><b class="est-tag">Guess.</b> Edit it if you remember the real amount or what it was.</p><button class="btn primary" id="d-keep">Looks right, keep it</button><div style="height:10px"></div>' : '') +
+      (isReconciliation(e) ? "" : '<button class="btn'+(e.est?'':' primary')+'" id="d-again">Log this again today</button>') +
       '<div style="height:10px"></div>' +
       '<button class="btn" id="d-edit">'+IC.pencil+' Edit expense</button>' +
       '<div style="height:10px"></div>' +
@@ -7794,6 +7867,7 @@ function importBackupFile(input){
       openAdd(null, { amount:e.amount, cat:e.cat, note:e.note, date:todayIso(), photo:null, catManual:true });
     });
     $("#d-edit").addEventListener("click", function(){ openAdd(e.id); });
+    if(e.est) $("#d-keep").addEventListener("click", function(){ e.est = false; save(); closeSheet(); render(); toast("Kept"); });
     if(safePhoto(e.photo)){
       $("#d-photo").addEventListener("click", function(){
         $("#viewer-img").src = safePhoto(e.photo);
@@ -8110,6 +8184,29 @@ function importBackupFile(input){
         state.backupTs = Date.now();
         save();
         toast("Backup downloaded");
+      });
+      $("#s-add").addEventListener("click", function(){ $("#s-add-file").click(); });
+      $("#s-add-file").addEventListener("change", function(){
+        var f = this.files && this.files[0]; this.value = "";
+        if(!f) return;
+        var r = new FileReader();
+        r.onload = function(){
+          var before = JSON.stringify({e:state.expenses, d:state.debts, c:state.commitments});
+          try{
+            var d = JSON.parse(r.result);
+            if(!d || d.weekendWalletAdd !== 1) throw 0;
+            snapshot("before adding entries from a file");
+            var res = mergeAdditions(state, d);
+            cleanRows();
+            render();
+            save();
+            toast("Added "+res.expenses+" expenses, "+res.moves+" money moves"+(res.skipped? " · "+res.skipped+" already here":""));
+          }catch(e){
+            try{ var b = JSON.parse(before); state.expenses = b.e; state.debts = b.d; state.commitments = b.c; render(); }catch(e2){}
+            toast("That file isn't a Weekend Wallet add file");
+          }
+        };
+        r.readAsText(f);
       });
       $("#s-import").addEventListener("click", function(){ $("#s-import-file").click(); });
       bindPlaces();
