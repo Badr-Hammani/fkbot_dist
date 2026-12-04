@@ -532,6 +532,8 @@
   .debt-card{background:linear-gradient(145deg, color-mix(in srgb, var(--bad) 9%, var(--card)), var(--card)); border:1px solid color-mix(in srgb, var(--bad) 25%, var(--line))}
   .debt-card h2{margin:6px 0 0; font-size:20px; letter-spacing:-.02em}
   .debt-cycle-label{display:block; margin-top:6px; color:var(--ink3); font-size:10.5px; font-weight:750; letter-spacing:.07em; text-transform:uppercase}
+  .dad-row{display:flex; justify-content:space-between; gap:10px; padding:4px 0; font-size:15px}
+  .dad-total{border-top:1px solid var(--line); margin-top:6px; padding-top:8px; font-size:17px; font-weight:800}
   .est-tag{color:var(--warn); font-weight:800}
   .debt-movement{margin-top:6px !important; font-size:13px !important; font-weight:850}
   .debt-balance{font-size:24px; font-weight:850; letter-spacing:-.03em; text-align:right}
@@ -995,15 +997,15 @@
 <div id="toast" role="status"></div>
 <input type="file" accept="image/*" capture="environment" id="camera" hidden>
 
-<script src="scan.js?v=9.14"></script>
-<script src="mail-parse.js?v=9.14"></script>
-<script src="gmail.js?v=9.14"></script>
+<script src="scan.js?v=9.15"></script>
+<script src="mail-parse.js?v=9.15"></script>
+<script src="gmail.js?v=9.15"></script>
 <script>
 (function(){
   "use strict";
 
   /* ---------- data ---------- */
-  var APP_VERSION = "9.14";
+  var APP_VERSION = "9.15";
   var KEY = "weekend-wallet-v1";
   var BASE_CATS = [
     {id:"food",      name:"Food",      v:"--c-food"},
@@ -2378,6 +2380,7 @@
         ' from Gmail to review</span><span class="go">'+IC.chev+'</span></button>';
     }
     h += catBudgetNudge();
+    h += dadAccountCard();
     h += safeSpendCard();
     h += debtEscapeCard();
 
@@ -3298,6 +3301,45 @@
     var net = 0;
     ledgerItems().forEach(function(it){ if(dateInPeriod(it.date, mk)) net += -it.cash; });
     return Math.round((monthSpent(mk) + net)*100)/100;
+  }
+  /* When all the salary goes to a family member who then pays for
+     everything (the loan marked "covers shortfalls", usually Dad), the useful
+     question is not "how much cash is left" -- there is none -- but: after
+     what I spent, the bills and the money to people, is the salary still
+     bigger than what I took? The difference is the margin: positive means the
+     loan shrinks by that much this cycle, negative means it grows. */
+  function dadAccount(){
+    var loan = null;
+    state.commitments.forEach(function(c){ if(!loan && c.kind === "loan" && c.coverShortfall) loan = c; });
+    if(!loan || !(state.salary > 0)) return null;
+    var pm = planMath(), spent = monthSpent();
+    var bills = 0;
+    state.commitments.forEach(function(c){ if(c !== loan) bills += billFor(c); });
+    bills = Math.round(bills*100)/100;
+    var people = Math.max(Math.round(pm.peopleNet*100)/100, 0);
+    var savings = Math.round((pm.savings||0)*100)/100;
+    var taken = Math.round((spent + bills + people + savings)*100)/100;
+    var margin = Math.round((state.salary - taken)*100)/100;
+    var now = Math.round((+loan.remaining||0)*100)/100;
+    return { loan:loan, name:String(loan.name||"Dad").replace(/\s+loan$/i, ""), salary:state.salary,
+             spent:Math.round(spent*100)/100, bills:bills, people:people, savings:savings,
+             taken:taken, margin:margin, now:now, after:Math.max(Math.round((now - margin)*100)/100, 0) };
+  }
+  function dadAccountCard(){
+    var a = dadAccount();
+    if(!a) return "";
+    var good = a.margin >= 0;
+    function row(label, amt, sign){ return '<div class="dad-row"><span>'+label+'</span><b class="money">'+sign+fmt(amt)+'</b></div>'; }
+    return '<div class="panel dad-card"><h3>'+IC.person+' '+esc(a.name)+' account · '+esc(periodLabel(monthKey()))+'</h3>' +
+      row('Salary sent to '+esc(a.name), a.salary, '') +
+      row('Spent', a.spent, '− ') +
+      (a.bills > 0 ? row('Bills & other loans', a.bills, '− ') : '') +
+      (a.people > 0 ? row('Given to people', a.people, '− ') : '') +
+      (a.savings > 0 ? row('Savings', a.savings, '− ') : '') +
+      '<div class="dad-row dad-total"><span>'+(good ? 'Margin left' : 'Over by')+'</span><b class="money" style="color:var('+(good?'--good':'--bad')+')">'+fmt(Math.abs(a.margin))+'</b></div>' +
+      '<p class="hint" style="margin:8px 0 0">'+(good
+        ? 'You can still take <b>'+fmt(a.margin)+'</b> from '+esc(a.name)+' before your salary stops covering it. When the next salary goes to '+esc(a.name)+', the loan goes <b>'+fmt(a.now)+'</b> → about <b>'+fmt(a.after)+'</b>: <b style="color:var(--good)">better by '+fmt(a.margin)+'</b>.'
+        : 'You took more than your salary. When the next salary goes to '+esc(a.name)+', the loan still goes <b>'+fmt(a.now)+'</b> → about <b>'+fmt(Math.round((a.now - a.margin)*100)/100)+'</b>: <b style="color:var(--bad)">worse by '+fmt(-a.margin)+'</b>.')+'</p></div>';
   }
   function monthGivenOut(mk){
     var out = 0;
